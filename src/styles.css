@@ -1,0 +1,168 @@
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-display: "Fredoka", ui-rounded, system-ui, sans-serif;
+  --font-sans: "Nunito", ui-rounded, system-ui, sans-serif;
+  --font-story: "Andika", "Nunito", serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-paper: var(--paper);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+:root {
+  --radius: 1.25rem;
+  /* --theme is overridden live from the child's favorite color */
+  --theme: oklch(0.72 0.18 55);
+  --background: oklch(0.97 0.025 85);
+  --foreground: oklch(0.3 0.05 50);
+  --card: oklch(0.995 0.01 85);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: var(--theme);
+  --primary-foreground: oklch(0.99 0.01 85);
+  --secondary: color-mix(in oklch, var(--theme) 18%, var(--card));
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.93 0.03 85);
+  --muted-foreground: oklch(0.5 0.04 60);
+  --accent: color-mix(in oklch, var(--theme) 30%, var(--card));
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.6 0.2 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --success: oklch(0.65 0.16 150);
+  --paper: oklch(0.96 0.04 88);
+  --border: color-mix(in oklch, var(--theme) 25%, oklch(0.9 0.03 80));
+  --input: var(--border);
+  --ring: var(--theme);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    background-image:
+      radial-gradient(
+        circle at 20% 10%,
+        color-mix(in oklch, var(--theme) 14%, transparent),
+        transparent 40%
+      ),
+      radial-gradient(
+        circle at 85% 90%,
+        color-mix(in oklch, var(--theme) 12%, transparent),
+        transparent 45%
+      );
+    background-attachment: fixed;
+    transition: background-image 0.6s;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+}
+
+@utility shadow-bubbly {
+  box-shadow: 0 6px 0 color-mix(in oklch, var(--theme) 45%, oklch(0.3 0.05 50));
+}
+@utility shadow-soft {
+  box-shadow: 0 10px 30px -10px
+    color-mix(in oklch, var(--theme) 40%, transparent);
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-18px) rotate(4deg);
+  }
+}
+@keyframes walk {
+  from {
+    transform: translateX(-10vw);
+  }
+  to {
+    transform: translateX(110vw);
+  }
+}
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+@keyframes pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes wiggle {
+  0%,
+  100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(6deg);
+  }
+}
+@utility animate-float {
+  animation: float 5s ease-in-out infinite;
+}
+@utility animate-walk {
+  animation: walk 22s linear infinite;
+}
+@utility animate-twinkle {
+  animation: twinkle 3s ease-in-out infinite;
+}
+@utility animate-pop {
+  animation: pop 0.45s ease-out both;
+}
+@utility animate-wiggle {
+  animation: wiggle 1.2s ease-in-out infinite;
+}
