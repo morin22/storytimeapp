@@ -98,6 +98,75 @@ const initial: Answers = {
   moral: "",
 };
 
+function makeEmergencyStory(language: string): StoryResult {
+  const key = language.toLowerCase();
+  const copy = key.includes("arab")
+    ? {
+        title: "مساعدة صغيرة في الحديقة",
+        paragraphs: [
+          "وجد أرنب صغير حديقة هادئة، وقابل عصفورًا لطيفًا.",
+          "زرعا بذرة معًا، ثم عدّا ثلاث زهور جميلة.",
+          "صنع الصديقان صورة صغيرة وقدّماها لصديق ليسعد بها.",
+          "تعلّما أن اللطف والصبر يجعلان اليوم أجمل.",
+        ],
+      }
+    : key.includes("german") || key.includes("deutsch")
+      ? {
+          title: "Die kleinen Gartenfreunde",
+          paragraphs: [
+            "Ein kleiner Hase fand einen ruhigen Garten und traf einen freundlichen Vogel.",
+            "Gemeinsam pflanzten sie einen Samen und zählten drei schöne Blumen.",
+            "Die Freunde malten ein kleines Bild und schenkten es einem Freund.",
+            "Sie lernten: Geduld und Freundlichkeit machen den Tag schön.",
+          ],
+        }
+      : key.includes("span") || key.includes("espa")
+        ? {
+            title: "Los pequeños amigos del jardín",
+            paragraphs: [
+              "Un conejito encontró un jardín tranquilo y conoció a un pájaro amable.",
+              "Juntos plantaron una semilla y contaron tres flores bonitas.",
+              "Los amigos hicieron un dibujo y se lo regalaron a otra persona.",
+              "Aprendieron que la paciencia y la bondad alegran el día.",
+            ],
+          }
+        : key.includes("french") || key.includes("fran")
+          ? {
+              title: "Les amis du petit jardin",
+              paragraphs: [
+                "Un petit lapin trouva un jardin paisible et rencontra un oiseau gentil.",
+                "Ensemble, ils plantèrent une graine et comptèrent trois jolies fleurs.",
+                "Les amis dessinèrent une image et l’offrirent à un autre ami.",
+                "Ils apprirent que la patience et la gentillesse rendent la journée belle.",
+              ],
+            }
+          : key.includes("turk")
+            ? {
+                title: "Küçük Bahçe Dostları",
+                paragraphs: [
+                  "Küçük bir tavşan sessiz bir bahçe buldu ve nazik bir kuşla tanıştı.",
+                  "Birlikte bir tohum ektiler ve üç güzel çiçek saydılar.",
+                  "Arkadaşlar küçük bir resim yapıp başka bir dosta hediye ettiler.",
+                  "Sabır ve iyiliğin günü güzelleştirdiğini öğrendiler.",
+                ],
+              }
+            : {
+                title: "The Little Garden Friends",
+                paragraphs: [
+                  "A little rabbit found a quiet garden and met a friendly bird.",
+                  "Together, they planted a seed and counted three lovely flowers.",
+                  "The friends made a small picture and gave it to someone they cared about.",
+                  "They learned that patience and kindness can make a day brighter.",
+                ],
+              };
+
+  return {
+    ...copy,
+    checks: [{ label: "Safety", score: 100, passed: true, notes: "A gentle backup story was used." }],
+    usedFallback: true,
+  };
+}
+
 function readStorageJSON<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
@@ -199,7 +268,6 @@ function Index() {
   }));
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [result, setResult] = useState<StoryResult | null>(() =>
     readStorageJSON(STORAGE_KEYS.lastStory, null),
   );
@@ -266,7 +334,6 @@ function Index() {
       moral: profile.moral,
     });
     setStep(0);
-    setError("");
   };
 
   const answersFromProfile = (profile: SavedProfile): Answers => ({
@@ -361,7 +428,7 @@ function Index() {
             value={a.name}
             onChange={(e) => set("name", e.target.value)}
           />
-          <p className="mt-3 text-left text-sm text-muted-foreground">Privacy: your child’s actual name is replaced with a placeholder before the prompt is sent to Groq, then added to the story here. The selected age, language, interests, goals, and preferences are still sent for personalization; don’t enter sensitive details.</p>
+          <p className="mt-3 text-left text-sm text-muted-foreground">Privacy: your child’s name is not sent to Groq or inserted into the story. Age, language, interests, goals, and story preferences are sent to create a personalized fictional story. Please don’t enter sensitive details.</p>
         </div>
       ),
     },
@@ -529,11 +596,10 @@ function Index() {
     setResult(null);
     setApproved(false);
     setLoading(true);
-    setError("");
     try {
       setResult(await run({ data: profile }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong.");
+    } catch {
+      setResult(makeEmergencyStory(profile.language));
     } finally {
       setLoading(false);
     }
@@ -648,11 +714,6 @@ function Index() {
             <div className="mb-3 text-6xl">{s.emoji}</div>
             <h2 className="mb-8 text-3xl font-bold md:text-4xl">{s.title}</h2>
             {s.body}
-            {error && (
-              <p className="mt-6 rounded-2xl bg-destructive/10 p-4 font-semibold text-destructive">
-                {error}
-              </p>
-            )}
             <div className="mt-10 flex flex-wrap justify-between gap-4">
               <BigButton
                 variant="ghost"
@@ -706,6 +767,11 @@ function CaregiverReview({
         <p className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">Caregiver review</p>
         <h2 className="mt-2 text-3xl font-bold">Please review this story for {childName}</h2>
         <p className="mt-2 text-muted-foreground">Read the story and automated checks before sharing it with your child.</p>
+        {result.usedFallback && (
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
+            A gentle ready-made story is being used while the story service is unavailable.
+          </p>
+        )}
       </section>
       <article className="rounded-3xl border-4 border-primary/30 bg-paper p-8 shadow-soft md:p-12">
         <h3 className="mb-6 text-center text-3xl font-bold text-primary">{result.title}</h3>
@@ -990,6 +1056,11 @@ function StoryView({
         <p className="mt-4 text-center font-semibold uppercase tracking-widest text-muted-foreground">
           A story for {name}
         </p>
+        {result.usedFallback && (
+          <p role="status" className="mt-2 text-center text-sm text-muted-foreground">
+            A gentle ready-made story is being used while the story service is unavailable.
+          </p>
+        )}
         <h2 className="mb-8 text-center text-4xl font-bold text-primary md:text-5xl">
           {result.title}
         </h2>

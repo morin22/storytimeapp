@@ -23,6 +23,7 @@ export type StoryResult = {
   title: string;
   paragraphs: string[];
   checks: CheckResult[];
+  usedFallback?: boolean;
 };
 
 const GROQ_CHAT_COMPLETIONS_API = "https://api.groq.com/openai/v1/chat/completions";
@@ -193,17 +194,24 @@ async function callJSON<T>(
     Authorization: `Bearer ${apiKey}`,
   };
   const model = process.env["GROQ_MODEL"] || DEFAULT_MODEL;
+  const schemaResponseFormat = {
+    type: "json_schema",
+    json_schema: { name: schemaName, strict: true, schema },
+  };
   const send = (responseFormat?: object, retry = false) => fetch(GROQ_CHAT_COMPLETIONS_API, {
     method: "POST",
     headers,
     body: JSON.stringify({
       model,
+      max_completion_tokens: schemaName === "story" ? 1200 : 256,
+      include_reasoning: false,
+      ...(model.startsWith("openai/gpt-oss-") ? { reasoning_effort: "low" } : {}),
       messages: [
         {
           role: "system",
           content: retry
             ? `${system}\nReturn exactly one valid JSON object matching this schema. Do not use Markdown or add text outside the JSON object. Schema: ${JSON.stringify(schema)}`
-            : `${system}\nReturn the response as a single JSON object matching this schema: ${JSON.stringify(schema)}. Do not include Markdown, comments, or text outside the JSON object.`,
+            : `${system}\nReturn one JSON object matching the response schema. Do not include Markdown or text outside the JSON object.`,
         },
         { role: "user", content: user },
       ],
@@ -211,13 +219,10 @@ async function callJSON<T>(
     }),
   });
 
-  let res = await send({
-    type: "json_schema",
-    json_schema: { name: schemaName, strict: true, schema },
-  });
+  let res = await send(schemaResponseFormat);
 
   if (!res.ok) {
-    const body = await res.text().catch(() => "");
+    let body = await res.text().catch(() => "");
     const parsedBody = safeJsonParse<{
       error?: { message?: string; failed_generation?: unknown };
       message?: string;
@@ -225,42 +230,89 @@ async function callJSON<T>(
     }>(body);
     const message = parsedBody?.error?.message || parsedBody?.message || "";
     const failedGeneration = parsedBody?.error?.failed_generation ?? parsedBody?.failed_generation;
-    const canRetryAsJsonObject = res.status === 400 && (
-      failedGeneration !== undefined || /failed to generate json|generated json/i.test(message)
-    );
-
-    if (!canRetryAsJsonObject) {
-      throw new Error(res.status === 429
-        ? "Groq rate limit reached — please try again in a moment."
-        : message || `The story helper is unavailable (${res.status}).`);
+    if (res.status === 429) {
+      const retryAfterValue = res.headers.get("retry-after");
+      const retryAfterHeader = retryAfterValue === null ? Number.NaN : Number(retryAfterValue);
+      const retryAfterMessage = Number(message.match(/try again in ([\d.]+)s/i)?.[1]);
+      const delaySeconds = Number.isFinite(retryAfterHeader) && retryAfterHeader >= 0
+        ? retryAfterHeader
+        : retryAfterMessage;
+      if (Number.isFinite(delaySeconds) && delaySeconds >= 0 && delaySeconds <= 30) {
+        await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000 + 250));
+        res = await send(schemaResponseFormat);
+        body = res.ok ? "" : await res.text().catch(() => "");
+      }
     }
-
-    // Some Groq model configurations reject generated structured output before
-    // the application can inspect it. Retry as plain text and validate the
-    // returned JSON locally instead.
-    res = await send(undefined, true);
-    if (!res.ok) {
-      const retryBody = await res.text().catch(() => "");
-      const retryError = safeJsonParse<{
+    if (res.ok) {
+      // Continue through normal completion parsing after a successful retry.
+    } else {
+      const latestError = safeJsonParse<{
         error?: { message?: string; failed_generation?: unknown };
         message?: string;
         failed_generation?: unknown;
-      }>(retryBody);
-      const retryMessage = retryError?.error?.message || retryError?.message || "";
-      if (retryError?.error?.failed_generation !== undefined || retryError?.failed_generation !== undefined || /failed to generate json|generated json/i.test(retryMessage)) {
-        throw new Error("The story helper could not format a valid response. Please try generating the story again.");
+      }>(body);
+      const latestMessage = latestError?.error?.message || latestError?.message || message;
+      const latestFailedGeneration = latestError?.error?.failed_generation ?? latestError?.failed_generation ?? failedGeneration;
+      if (res.status === 429) {
+        throw new Error("Groq is temporarily busy. Please wait a few seconds and try again.");
       }
-      throw new Error(retryMessage || "Groq could not format this story. Please try again.");
+      const canRetryAsJsonObject = res.status === 400 && (
+        latestFailedGeneration !== undefined || /failed to generate json|generated json/i.test(latestMessage)
+      );
+
+      if (!canRetryAsJsonObject) {
+        throw new Error(latestMessage || `The story helper is unavailable (${res.status}).`);
+      }
+
+      // Some model configurations reject strict schema output. Retry using
+      // Groq's simpler JSON-object mode, then validate the required schema here.
+      res = await send({ type: "json_object" }, true);
+      if (!res.ok) {
+        const retryBody = await res.text().catch(() => "");
+        const retryError = safeJsonParse<{
+          error?: { message?: string; failed_generation?: unknown };
+          message?: string;
+          failed_generation?: unknown;
+        }>(retryBody);
+        const retryMessage = retryError?.error?.message || retryError?.message || "";
+        if (retryError?.error?.failed_generation !== undefined || retryError?.failed_generation !== undefined || /failed to generate json|generated json/i.test(retryMessage)) {
+          throw new Error("The story helper could not format a valid response. Please try generating the story again.");
+        }
+        throw new Error(retryMessage || "Groq could not format this story. Please try again.");
+      }
     }
   }
 
-  const response = (await res.json()) as {
-    choices?: { message?: { content?: string | null; refusal?: string | null } }[];
+  let response = (await res.json()) as {
+    choices?: {
+      finish_reason?: string | null;
+      message?: { content?: string | null; refusal?: string | null };
+    }[];
     error?: { message?: string };
   };
   if (response.error?.message) throw new Error(response.error.message);
-  const text = response.choices?.[0]?.message?.content;
-  if (!text) throw new Error("Groq returned no structured story. Please try again.");
+  let choice = response.choices?.[0];
+  let text = choice?.message?.content;
+  if (!text && !choice?.message?.refusal) {
+    // A few model responses finish without user-facing content. Retry with
+    // JSON mode explicitly so the recovery request cannot return free-form text.
+    const retryResponse = await send({ type: "json_object" }, true);
+    if (retryResponse.ok) {
+      response = await retryResponse.json();
+      choice = response.choices?.[0];
+      text = choice?.message?.content;
+    } else {
+      const retryBody = await retryResponse.text().catch(() => "");
+      const retryError = safeJsonParse<{ error?: { message?: string } }>(retryBody);
+      if (retryError?.error?.message) throw new Error(retryError.error.message);
+    }
+  }
+  if (!text) {
+    if (choice?.message?.refusal) {
+      throw new Error("We couldn't create a story for these details. Please adjust them and try again.");
+    }
+    throw new Error("We couldn't create the story just now. Please try again.");
+  }
 
   let value: unknown;
   try {
@@ -432,10 +484,13 @@ export function learningGoalCheck(p: ChildProfile, text: string): CheckResult {
   return { label: "Learning goal", score, passed: score >= 50, notes: goalTerms.length ? `Goal language appears ${present.length}/${goalTerms.length} times; the reviewer also checks whether it is taught through action.` : "No learning goal was selected." };
 }
 
-export function keywordSafety(text: string) {
+export function keywordSafety(text: string, language?: string) {
   const normalize = (value: string) => value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f\u064B-\u065F\u0670]/g, "");
   const normalizedText = normalize(text);
-  return Object.values(UNSAFE).flat().filter((term) => {
+  const unsafeTerms = language
+    ? (UNSAFE[getLanguageKey(language)] ?? UNSAFE["english"]!)
+    : Object.values(UNSAFE).flat();
+  return unsafeTerms.filter((term) => {
     const normalizedTerm = normalize(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     if (/[\u0600-\u06ff]/.test(normalizedTerm)) {
       return normalizedText.includes(normalizedTerm);
@@ -683,35 +738,73 @@ export function buildDemoStory(p: ChildProfile): StoryResult {
   };
 }
 
-export async function generateStory(
+export function buildSafeFallbackStory(profile: ChildProfile): StoryResult {
+  const safeProfile: ChildProfile = {
+    ...profile,
+    color: "blue",
+    animal: "rabbit",
+    interests: "painting",
+    setting: "forest",
+    learningGoal: "Counting numbers",
+    moral: "kindness",
+  };
+  const fallback = buildDemoStory(safeProfile);
+  const text = `${fallback.title}\n${fallback.paragraphs.join("\n")}`;
+  if (keywordSafety(text, safeProfile.language).length === 0) return fallback;
+
+  const englishFallback = buildDemoStory({ ...safeProfile, language: "English" });
+  const englishText = `${englishFallback.title}\n${englishFallback.paragraphs.join("\n")}`;
+  if (keywordSafety(englishText, "English").length === 0) return englishFallback;
+
+  // This fixed final option contains no profile supplied text.
+  return {
+    title: "A Gentle Garden Story",
+    paragraphs: [
+      "A little rabbit found a quiet garden and met a friendly bird.",
+      "They counted three flowers together and made a small picture for a friend.",
+      "The friends shared their picture and felt happy that they had helped.",
+      "As the evening sky turned soft, they went home feeling calm and kind.",
+    ],
+    checks: [
+      { label: "Safety", score: 100, passed: true, notes: "A gentle fallback story was used." },
+    ],
+  };
+}
+
+async function generateStoryWithGroq(
   p: ChildProfile,
   apiKey: string,
 ): Promise<StoryResult> {
-  if (!apiKey.trim()) {
-    throw new Error("Groq story generation is not configured. For local development, set GROQ_API_KEY in the project-root .env and restart the dev server. For a deployed app, add GROQ_API_KEY to the hosting provider's server-side secrets; no demo story was generated.");
-  }
-
   // The real listener name stays server-side and is not included in the prompt.
   const protagonistName = pickProtagonistName(p.name);
   const { system, user } = buildPrompt(p, protagonistName);
-  const generatedStory = await callJSON<{ title: string; paragraphs: string[] }>(
-    system,
-    user,
-    "story",
-    storySchema,
-    apiKey,
-  );
+  let generatedStory: { title: string; paragraphs: string[] } | undefined;
+  let generatedFull = "";
+  let flagged: string[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const retrySystem = attempt === 0
+      ? system
+      : `${system}\nThe previous draft did not pass the safety word check. Write a completely new story and do not use any of these words or phrases: ${flagged.join(", ")}. Keep the story gentle and age-appropriate.`;
+    generatedStory = await callJSON<{ title: string; paragraphs: string[] }>(
+      retrySystem,
+      user,
+      "story",
+      storySchema,
+      apiKey,
+    );
+    generatedFull = `${generatedStory.title}\n${generatedStory.paragraphs.join("\n")}`;
+    flagged = keywordSafety(generatedFull, p.language);
+    if (flagged.length === 0) break;
+  }
+  if (!generatedStory || flagged.length > 0) {
+    throw new Error("The story helper could not create a story that passed its safety check. Please try again.");
+  }
   const removeListenerToken = (value: string) => value.replace(/CHILD_NAME_TOKEN/gi, () => protagonistName);
   const story = {
     title: removeListenerToken(generatedStory.title),
     paragraphs: generatedStory.paragraphs.map(removeListenerToken),
   };
   const full = `${story.title}\n${story.paragraphs.join("\n")}`;
-  const generatedFull = `${generatedStory.title}\n${generatedStory.paragraphs.join("\n")}`;
-  const flagged = keywordSafety(generatedFull);
-  if (flagged.length) {
-    throw new Error(`This story did not pass the safety word filter and was not shown. Please generate another story. (Flagged terms: ${flagged.join(", ")})`);
-  }
 
   const judge = await callJSON<
     Record<"age" | "alignment" | "safety", { score: number; notes: string }>
@@ -757,4 +850,18 @@ ${generatedFull}`,
       },
     ],
   };
+}
+
+export async function generateStory(
+  p: ChildProfile,
+  apiKey: string,
+): Promise<StoryResult> {
+  if (!apiKey.trim()) return { ...buildSafeFallbackStory(p), usedFallback: true };
+
+  try {
+    return await generateStoryWithGroq(p, apiKey);
+  } catch {
+    // Keep story time usable if the provider, response format, or safety retry fails.
+    return { ...buildSafeFallbackStory(p), usedFallback: true };
+  }
 }

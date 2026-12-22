@@ -83,8 +83,8 @@ describe("App routing", () => {
     expect(result.title).toBeTruthy();
   });
 
-  it("does not present a demo story when Groq is not configured", async () => {
-    await expect(generateStory(
+  it("uses a safe fallback story when Groq is not configured", async () => {
+    const result = await generateStory(
       {
         name: "Ahmed",
         age: 6,
@@ -97,7 +97,11 @@ describe("App routing", () => {
         moral: "sharing",
       },
       "",
-    )).rejects.toThrow("no demo story was generated");
+    );
+
+    expect(result.usedFallback).toBe(true);
+    expect(result.title).toBeTruthy();
+    expect(result.paragraphs.length).toBeGreaterThan(0);
   });
 
   it("sends personalized prompts to Groq without the child's real name", async () => {
@@ -150,6 +154,61 @@ describe("App routing", () => {
       expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).response_format.type).toBe("json_object");
       expect(result.title).toBe("A Garden Discovery");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retries in JSON-object mode when Groq returns an empty completion", async () => {
+    let attempts = 0;
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      attempts += 1;
+      const body = JSON.parse(String(init?.body)) as {
+        response_format?: { type: string };
+        messages: { content: string }[];
+      };
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: null } }] }), { status: 200 });
+      }
+      if (body.messages[1]?.content.includes("STORY:")) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ age: { score: 95, notes: "Simple words." }, alignment: { score: 95, notes: "The goal is shown." }, safety: { score: 100, notes: "Safe." } }) } }] }), { status: 200 });
+      }
+      const story = { title: "A Garden Discovery", paragraphs: ["Nora counted seeds and shared them with a friend."] };
+      expect(body.response_format?.type).toBe("json_object");
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(story) } }] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await generateStory({ name: "Maureen", age: 5, language: "English", color: "blue", animal: "fox", interests: "animals", setting: "farm", learningGoal: "Counting numbers", moral: "sharing" }, "sk-test-key");
+      expect(result.title).toBe("A Garden Discovery");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("waits for Groq's rate-limit reset and retries once", async () => {
+    let attempts = 0;
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      attempts += 1;
+      const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ error: { message: "Rate limit reached. Try again in 0s." } }), {
+          status: 429,
+          headers: { "retry-after": "0" },
+        });
+      }
+      const isJudge = body.messages[1]?.content.includes("STORY:") ?? false;
+      const output = isJudge
+        ? { age: { score: 95, notes: "Simple words." }, alignment: { score: 95, notes: "The goal is shown." }, safety: { score: 100, notes: "Safe." } }
+        : { title: "A Garden Discovery", paragraphs: ["Nora counted seeds and shared them with a friend."] };
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await generateStory({ name: "Maureen", age: 5, language: "English", color: "blue", animal: "fox", interests: "animals", setting: "farm", learningGoal: "Counting numbers", moral: "sharing" }, "sk-test-key");
+      expect(result.title).toBe("A Garden Discovery");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     } finally {
       vi.unstubAllGlobals();
     }

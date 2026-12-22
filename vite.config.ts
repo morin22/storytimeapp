@@ -6,9 +6,11 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 import { loadEnv } from "vite";
+import { fileURLToPath } from "node:url";
 
 // Make server secrets available to the server process only; do not define these for client code.
-const localEnv = loadEnv("development", process.cwd(), "");
+const projectRoot = fileURLToPath(new URL(".", import.meta.url));
+const localEnv = loadEnv("development", projectRoot, "");
 for (const key of ["GROQ_API_KEY", "OPENAI_API_KEY", "GROQ_MODEL"]) {
   if (!process.env[key] && localEnv[key]) process.env[key] = localEnv[key];
 }
